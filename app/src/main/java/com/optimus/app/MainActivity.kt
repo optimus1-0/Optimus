@@ -1,3 +1,4 @@
+
 package com.optimus.app
 
 import android.Manifest
@@ -22,6 +23,7 @@ import com.optimus.app.ui.OptimusViewModel
 class MainActivity : ComponentActivity() {
 
     private val viewModel: OptimusViewModel by viewModels()
+
     private var receiverRegistered = false
 
     private val wakeReceiver = object : BroadcastReceiver() {
@@ -38,47 +40,81 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         requestRequiredPermissions()
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
 
             OptimusScreen(
-                uiState = uiState,
-                onSendCommand = { cmd -> viewModel.submitCommand(cmd) },
-                onStartVoiceCommand = { viewModel.onWakeWordDetected() },
-                onToggleWakeService = { enabled -> toggleWakeService(enabled) },
-                onSaveApiKey = { provider, key -> viewModel.saveApiKey(provider, key) },
-                onSavePreference = { key, value -> viewModel.savePreference(key, value) },
-                onSaveMemoryNote = { note -> viewModel.saveMemoryNote(note) },
-                onGenerateHologram = { prompt -> viewModel.generateHologram(prompt) },
-                onStopSpeech = { viewModel.voiceManager.stopSpeaking() },
-                onClearChat = { viewModel.clearConversation() }
+                state = uiState,
+
+                onSendPrompt = { prompt ->
+                    viewModel.submitCommand(prompt)
+                },
+
+                onMicClick = {
+                    viewModel.onWakeWordDetected()
+                },
+
+                onToggleWake = {
+                    toggleWakeService(!uiState.wakeServiceRunning)
+                },
+
+                onGenerateHologram = { prompt ->
+                    viewModel.generateHologram(prompt)
+                },
+
+                onSaveApiKey = { key ->
+                    viewModel.saveApiKey(key = key)
+                },
+
+                onSavePreference = { key, value ->
+                    viewModel.savePreference(key, value)
+                },
+
+                onStopSpeech = {
+                    viewModel.voiceManager.stopSpeaking()
+                }
             )
         }
     }
 
     private fun toggleWakeService(enabled: Boolean) {
         val intent = Intent(this, WakeWordService::class.java)
+
         if (enabled) {
             ContextCompat.startForegroundService(this, intent)
         } else {
             stopService(intent)
         }
+
         viewModel.setWakeWordEnabled(enabled)
     }
 
     private fun requestRequiredPermissions() {
         val needed = buildList {
-            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED
-            ) add(Manifest.permission.RECORD_AUDIO)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (
+                ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.RECORD_AUDIO
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
+
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
         }
@@ -86,14 +122,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+
         if (!receiverRegistered) {
-            val filter = IntentFilter(WakeWordService.ACTION_WAKE_DETECTED)
+            val filter = IntentFilter(
+                WakeWordService.ACTION_WAKE_DETECTED
+            )
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(wakeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(
+                    wakeReceiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED
+                )
             } else {
                 @Suppress("DEPRECATION")
                 registerReceiver(wakeReceiver, filter)
             }
+
             receiverRegistered = true
         }
     }
@@ -103,6 +148,7 @@ class MainActivity : ComponentActivity() {
             unregisterReceiver(wakeReceiver)
             receiverRegistered = false
         }
+
         super.onStop()
     }
 }
