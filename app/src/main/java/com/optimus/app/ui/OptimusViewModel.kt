@@ -1,76 +1,66 @@
 package com.optimus.app.ui
 
 import android.app.Application
-import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.optimus.app.core.ai.AiEngine
 import com.optimus.app.core.ai.MemoryManager
+import com.optimus.app.core.ai.OptimusAction
 import com.optimus.app.core.control.DeviceControlManager
 import com.optimus.app.core.hologram.HologramGenerator
 import com.optimus.app.core.voice.VoiceManager
-import com.optimus.app.core.voice.WakeWordService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class UiMessage(
+data class ChatMessageUi(
     val isUser: Boolean,
     val text: String
 )
 
 data class OptimusUiState(
-    val statusText: String = "STANDBY",
-    val messages: List<UiMessage> = emptyList(),
-    val hologramUrl: String? = null,
-    val wakeServiceRunning: Boolean = false,
+    val statusText: String = "ONLINE",
     val isBusy: Boolean = false,
-    val errorMessage: String? = null,
-    val hasApiKey: Boolean = false
+    val isWakeWordEnabled: Boolean = false,
+    val messages: List<ChatMessageUi> = emptyList(),
+    val hologramUrl: String? = null,
+    val errorMessage: String? = null
 )
 
-class OptimusViewModel(app: Application) : AndroidViewModel(app) {
+class OptimusViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val memoryManager = MemoryManager(app)
+    private val memoryManager = MemoryManager(application)
     private val aiEngine = AiEngine(memoryManager)
-    private val voiceManager = VoiceManager(app)
+    private val deviceControl = DeviceControlManager(application)
     private val hologramGenerator = HologramGenerator(memoryManager)
-    private val deviceControl = DeviceControlManager(app)
+    val voiceManager = VoiceManager(application)
 
-    private val _uiState = MutableStateFlow(
-        OptimusUiState(hasApiKey = !memoryManager.getApiKey("openai").isNullOrBlank())
-    )
+    private val _uiState = MutableStateFlow(OptimusUiState())
     val uiState: StateFlow<OptimusUiState> = _uiState.asStateFlow()
 
-    fun saveApiKey(key: String) {
-        memoryManager.saveApiKey("openai", key)
+    fun setWakeWordEnabled(enabled: Boolean) {
         _uiState.update {
             it.copy(
-                hasApiKey = key.isNotBlank(),
-                statusText = "KEY STORED",
-                errorMessage = null
+                isWakeWordEnabled = enabled,
+                statusText = if (enabled) "WAKE ACTIVE" else "ONLINE"
             )
         }
     }
 
-    fun savePreference(key: String, value: String) {
-        if (memoryManager.saveApprovedMemory(key, value, approvedByUser = true)) {
-            _uiState.update { it.copy(statusText = "MEMORY UPDATED") }
-        }
-    }
-
     fun onWakeWordDetected() {
-        _uiState.update { it.copy(statusText = "LISTENING (WAKE)") }
-        startVoiceCommand()
-    }
-
-    fun startVoiceCommand() {
         _uiState.update { it.copy(statusText = "LISTENING", errorMessage = null) }
         voiceManager.startListening(
-            onResult = { spoken -> submitCommand(spoken) },
-            onError = { err -> _uiState.update { it.copy(statusText = "STANDBY", errorMessage = err) } }
+            onResult = { spokenText -> submitCommand(spokenText) },
+            onError = { err ->
+                _uiState.update {
+                    it.copy(
+                        statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "ONLINE",
+                        errorMessage = err
+                    )
+                }
+            }
         )
     }
 
@@ -78,89 +68,102 @@ class OptimusViewModel(app: Application) : AndroidViewModel(app) {
         val text = rawInput.trim()
         if (text.isEmpty()) return
 
-        // Basic authorized device-control routing before hitting the LLM
-        val lower = text.lowercase()
-        when {
-            lower.startsWith("set timer ") -> {
-                val seconds = lower.removePrefix("set timer ").filter { it.isDigit() }.toIntOrNull()
-                if (seconds != null && seconds > 0) {
-                    deviceControl.setTimer(seconds)
-                    voiceManager.speak("Timer set for $seconds seconds.")
-                    appendMessage(false, "Timer initiated for $seconds seconds.")
-                    return
-                }
-            }
-            lower.startsWith("open settings") -> {
-                deviceControl.openSettings()
-                voiceManager.speak("Opening system settings.")
-                return
-            }
-        }
-
-        appendMessage(true, text)
+        appendMessage(isUser = true, text = text)
         _uiState.update { it.copy(isBusy = true, statusText = "PROCESSING", errorMessage = null) }
 
         viewModelScope.launch {
-            aiEngine.ask(text) { reply ->
-                voiceManager.speak(reply)
-            }.onSuccess { reply ->
-                appendMessage(false, reply)
-                _uiState.update { it.copy(isBusy = false, statusText = "ONLINE") }
+            aiEngine.ask(text).onSuccess { result: OptimusAction ->
+                val spoken = when (result.action) {
+                    "open_app" -> {
+                        val appName = result.target.orEmpty()
+                        val opened = deviceControl.openAppByName(appName)
+                        if (opened != null) "Opening $opened." else "I couldn't find $appName installed."
+                    }
+                    "dial" -> deviceControl.dialTarget(result.target.orEmpty())
+                    "timer" -> {
+                        val seconds = result.target?.filter { it.isDigit() }?.toIntOrNull()
+                        if (seconds != null && seconds > 0) {
+                            deviceControl.setTimer(seconds)
+                            "Timer set for $seconds seconds."
+                        } else {
+                            result.reply
+                        }
+                    }
+                    "settings" -> {
+                        deviceControl.openSettings()
+                        "Opening system settings."
+                    }
+                    else -> result.reply
+                }
+
+                voiceManager.speak(spoken)
+                appendMessage(isUser = false, text = spoken)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "ONLINE"
+                    )
+                }
             }.onFailure { err ->
                 val msg = err.message ?: "Request failed."
                 voiceManager.speak(msg)
-                _uiState.update { it.copy(isBusy = false, statusText = "ERROR", errorMessage = msg) }
+                appendMessage(isUser = false, text = msg)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusText = "ERROR",
+                        errorMessage = msg
+                    )
+                }
             }
         }
     }
 
     fun generateHologram(prompt: String) {
-        val clean = prompt.trim()
-        if (clean.isEmpty()) return
-        _uiState.update { it.copy(isBusy = true, statusText = "RENDERING HOLOGRAM", errorMessage = null) }
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) return
 
+        _uiState.update { it.copy(isBusy = true, statusText = "RENDERING", errorMessage = null) }
         viewModelScope.launch {
-            hologramGenerator.generateConcept(clean)
+            hologramGenerator.generateConcept(cleanPrompt)
                 .onSuccess { url ->
                     _uiState.update {
                         it.copy(
-                            hologramUrl = url,
                             isBusy = false,
-                            statusText = "HOLOGRAM READY"
+                            statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "ONLINE",
+                            hologramUrl = url
                         )
                     }
-                    voiceManager.speak("Holographic concept rendered.")
+                    appendMessage(isUser = false, text = "Hologram concept ready.")
                 }
                 .onFailure { err ->
+                    val msg = err.message ?: "Hologram generation failed."
                     _uiState.update {
-                        it.copy(
-                            isBusy = false,
-                            statusText = "ERROR",
-                            errorMessage = err.message ?: "Hologram generation failed."
-                        )
+                        it.copy(isBusy = false, statusText = "ERROR", errorMessage = msg)
                     }
                 }
         }
     }
 
-    fun toggleWakeService() {
-        val context = getApplication<Application>()
-        val intent = Intent(context, WakeWordService::class.java)
-        val currentlyRunning = _uiState.value.wakeServiceRunning
-
-        if (currentlyRunning) {
-            context.stopService(intent)
-            _uiState.update { it.copy(wakeServiceRunning = false, statusText = "WAKE OFF") }
-        } else {
-            context.startForegroundService(intent)
-            _uiState.update { it.copy(wakeServiceRunning = true, statusText = "WAKE ARMED") }
-        }
+    fun saveApiKey(provider: String = "openai", key: String) {
+        memoryManager.saveApiKey(provider, key.trim())
     }
 
-    fun stopSpeech() = voiceManager.stopSpeaking()
+    fun getApiKey(provider: String = "openai"): String? = memoryManager.getApiKey(provider)
+
+    fun saveMemoryNote(note: String) {
+        memoryManager.addMemory(note.trim())
+    }
+
+    fun clearConversation() {
+        aiEngine.clearConversation()
+        _uiState.update { it.copy(messages = emptyList(), errorMessage = null) }
+    }
 
     private fun appendMessage(isUser: Boolean, text: String) {
-        _uiState.update { it.copy(messages = it.messages + UiMessage(isUser, text)) }
+        _uiState.update { state ->
+            state.copy(messages = state.messages + ChatMessageUi(isUser = isUser, text = text))
+        }
     }
 
     override fun onCleared() {
