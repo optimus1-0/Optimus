@@ -1,0 +1,17 @@
+when {
+    lower.startsWith("open ") || lower.startsWith("launch ") -> {
+        val appName = text.substringAfter(" ").trim()
+        val opened = deviceControl.openAppByName(appName)
+        val reply = if (opened != null) "Opening $opened." else "I couldn't find $appName installed."
+        voiceManager.speak(reply)
+        appendMessage(false, reply)
+        return
+    }
+    lower.startsWith("call ") || lower.startsWith("dial ") -> {
+        val target = text.substringAfter(" ").trim()
+        val reply = deviceControl.dialTarget(target)
+        voiceManager.speak(reply)
+        appendMessage(false, reply)
+        return
+    }
+}
