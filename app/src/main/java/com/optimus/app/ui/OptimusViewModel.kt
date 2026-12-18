@@ -24,6 +24,7 @@ data class OptimusUiState(
     val statusText: String = "ONLINE",
     val isBusy: Boolean = false,
     val isWakeWordEnabled: Boolean = false,
+    val wakeServiceRunning: Boolean = false,
     val messages: List<ChatMessageUi> = emptyList(),
     val hologramUrl: String? = null,
     val errorMessage: String? = null
@@ -44,9 +45,11 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 isWakeWordEnabled = enabled,
+                wakeServiceRunning = enabled,
                 statusText = if (enabled) "WAKE ACTIVE" else "ONLINE"
             )
         }
+        savePreference("wake_word_enabled", enabled.toString())
     }
 
     fun onWakeWordDetected() {
@@ -139,7 +142,11 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
                 .onFailure { err ->
                     val msg = err.message ?: "Hologram generation failed."
                     _uiState.update {
-                        it.copy(isBusy = false, statusText = "ERROR", errorMessage = msg)
+                        it.copy(
+                            isBusy = false,
+                            statusText = "ERROR",
+                            errorMessage = msg
+                        )
                     }
                 }
         }
@@ -151,8 +158,23 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
 
     fun getApiKey(provider: String = "openai"): String? = memoryManager.getApiKey(provider)
 
+    fun savePreference(key: String, value: String) {
+        val prefs = getApplication<Application>().getSharedPreferences("optimus_prefs", Application.MODE_PRIVATE)
+        prefs.edit().putString(key, value).apply()
+    }
+
+    fun getPreference(key: String, defaultValue: String = ""): String {
+        val prefs = getApplication<Application>().getSharedPreferences("optimus_prefs", Application.MODE_PRIVATE)
+        return prefs.getString(key, defaultValue) ?: defaultValue
+    }
+
     fun saveMemoryNote(note: String) {
-        memoryManager.addMemory(note.trim())
+        val clean = note.trim()
+        if (clean.isEmpty()) return
+        val prefs = getApplication<Application>().getSharedPreferences("optimus_memory", Application.MODE_PRIVATE)
+        val existing = prefs.getStringSet("notes", emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.add(clean)
+        prefs.edit().putStringSet("notes", existing).apply()
     }
 
     fun clearConversation() {
@@ -160,14 +182,14 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(messages = emptyList(), errorMessage = null) }
     }
 
+    override fun onCleared() {
+        voiceManager.release()
+        super.onCleared()
+    }
+
     private fun appendMessage(isUser: Boolean, text: String) {
         _uiState.update { state ->
             state.copy(messages = state.messages + ChatMessageUi(isUser = isUser, text = text))
         }
-    }
-
-    override fun onCleared() {
-        voiceManager.release()
-        super.onCleared()
     }
 }
