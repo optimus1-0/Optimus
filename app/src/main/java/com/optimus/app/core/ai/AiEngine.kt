@@ -11,16 +11,22 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class ChatMessage(
-    val role: String, // "system", "user", "assistant"
+    val role: String,
     val content: String
 )
 
+data class OptimusAction(
+    val action: String,        // "chat", "open_app", "dial", "timer", "settings"
+    val target: String?,       // app name, contact/number, or seconds as string
+    val reply: String          // natural spoken response
+)
+
 interface AiProvider {
-    suspend fun complete(
+    suspend fun completeStructured(
         apiKey: String,
         messages: List<ChatMessage>,
         model: String
-    ): Result<String>
+    ): Result<OptimusAction>
 }
 
 class OpenAiCompatibleProvider(
@@ -32,26 +38,53 @@ class OpenAiCompatibleProvider(
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    override suspend fun complete(
+    override suspend fun completeStructured(
         apiKey: String,
         messages: List<ChatMessage>,
         model: String
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<OptimusAction> = withContext(Dispatchers.IO) {
         val messagesArray = JSONArray().apply {
             messages.forEach { msg ->
-                put(
-                    JSONObject().apply {
-                        put("role", msg.role)
-                        put("content", msg.content)
-                    }
-                )
+                put(JSONObject().apply {
+                    put("role", msg.role)
+                    put("content", msg.content)
+                })
             }
+        }
+
+        // Strict JSON Schema so the model always returns predictable fields
+        val schema = JSONObject().apply {
+            put("type", "object")
+            put("additionalProperties", false)
+            put("properties", JSONObject().apply {
+                put("action", JSONObject().apply {
+                    put("type", "string")
+                    put("enum", JSONArray(listOf("chat", "open_app", "dial", "timer", "settings")))
+                })
+                put("target", JSONObject().apply {
+                    put("type", JSONArray(listOf("string", "null")))
+                })
+                put("reply", JSONObject().apply {
+                    put("type", "string")
+                })
+            })
+            put("required", JSONArray(listOf("action", "target", "reply")))
+        }
+
+        val responseFormat = JSONObject().apply {
+            put("type", "json_schema")
+            put("json_schema", JSONObject().apply {
+                put("name", "optimus_action")
+                put("strict", true)
+                put("schema", schema)
+            })
         }
 
         val payload = JSONObject().apply {
             put("model", model)
             put("messages", messagesArray)
-            put("temperature", 0.4)
+            put("response_format", responseFormat)
+            put("temperature", 0.3)
         }
 
         val request = Request.Builder()
@@ -67,12 +100,19 @@ class OpenAiCompatibleProvider(
                 if (!response.isSuccessful) {
                     error("AI request failed (${response.code}): $body")
                 }
-                val json = JSONObject(body)
-                val choices = json.getJSONArray("choices")
-                choices.getJSONObject(0)
+                val content = JSONObject(body)
+                    .getJSONArray("choices")
+                    .getJSONObject(0)
                     .getJSONObject("message")
                     .getString("content")
                     .trim()
+
+                val parsed = JSONObject(content)
+                OptimusAction(
+                    action = parsed.optString("action", "chat"),
+                    target = if (parsed.isNull("target")) null else parsed.optString("target"),
+                    reply = parsed.optString("reply", "Done.")
+                )
             }
         }
     }
@@ -90,7 +130,7 @@ class AiEngine(
         history.clear()
     }
 
-    suspend fun ask(question: String, speakReply: ((String) -> Unit)? = null): Result<String> {
+    suspend fun ask(question: String): Result<OptimusAction> {
         val trimmed = question.trim()
         if (trimmed.isEmpty()) {
             return Result.failure(IllegalArgumentException("Question cannot be empty."))
@@ -101,10 +141,13 @@ class AiEngine(
 
         val systemPrompt = buildString {
             append(
-                "You are OPTIMUS, an intelligent, analytical, calm, professional, and confident personal AI assistant. " +
-                    "Answer any general, scientific, technical, coding, or everyday question accurately. " +
-                    "Respond concisely when appropriate, and explain complex topics clearly when needed. " +
-                    "Support the user's language naturally."
+                "You are OPTIMUS, an intelligent, analytical, calm, professional personal AI assistant. " +
+                    "Return JSON matching the schema. " +
+                    "Choose action='open_app' with target=app name when asked to launch an app. " +
+                    "Choose action='dial' with target=contact name or number when asked to call/ring/dial someone. " +
+                    "Choose action='timer' with target=total seconds as digits when asked to set a timer. " +
+                    "Choose action='settings' when asked to open Android settings. " +
+                    "Otherwise choose action='chat' with target=null and answer the user's question concisely in reply."
             )
             val memoryContext = memoryManager.buildMemoryContext()
             if (memoryContext.isNotBlank()) {
@@ -119,15 +162,14 @@ class AiEngine(
             add(ChatMessage("user", trimmed))
         }
 
-        val result = provider.complete(apiKey = apiKey, messages = requestMessages, model = model)
+        val result = provider.completeStructured(apiKey = apiKey, messages = requestMessages, model = model)
 
-        result.onSuccess { answer ->
+        result.onSuccess { actionObj ->
             history.add(ChatMessage("user", trimmed))
-            history.add(ChatMessage("assistant", answer))
+            history.add(ChatMessage("assistant", actionObj.reply))
             if (history.size > maxHistoryMessages * 2) {
                 history.subList(0, history.size - maxHistoryMessages * 2).clear()
             }
-            speakReply?.invoke(answer)
         }
 
         return result
