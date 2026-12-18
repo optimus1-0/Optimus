@@ -24,10 +24,17 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          set -o pipefail
           if [ -x ./gradlew ]; then
-            ./gradlew :app:assembleDebug --console=plain
+            ./gradlew :app:assembleDebug --console=plain --stacktrace 2>&1 | tee build.log
           else
-            gradle :app:assembleDebug --console=plain
+            gradle :app:assembleDebug --console=plain --stacktrace 2>&1 | tee build.log
+          fi
+          EXIT_CODE=$?
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "=== FIRST REAL ERRORS ==="
+            grep -E "FAILURE:|What went wrong:|Caused by:|e: file://|error:" build.log | head -n 30 || true
+            exit $EXIT_CODE
           fi
 
       - name: Check generated APKs
