@@ -1,47 +1,100 @@
+
 name: Build Optimus Debug APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build Optimus Android APK
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download repository
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 2. Install Java 17
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
+      # 3. Configure Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # 4. Build Debug APK
       - name: Build Debug APK
+        id: build
+        shell: bash
         run: |
           set -o pipefail
-          if [ -x ./gradlew ]; then
-            ./gradlew :app:assembleDebug --console=plain --stacktrace 2>&1 | tee build.log
+          set +e
+
+          if [ -x "./gradlew" ]; then
+            ./gradlew :app:assembleDebug \
+              --console=plain \
+              --stacktrace 2>&1 | tee build.log
           else
-            gradle :app:assembleDebug --console=plain --stacktrace 2>&1 | tee build.log
+            gradle :app:assembleDebug \
+              --console=plain \
+              --stacktrace 2>&1 | tee build.log
           fi
+
           EXIT_CODE=$?
-          if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== FIRST REAL ERRORS ==="
-            grep -E "FAILURE:|What went wrong:|Caused by:|e: file://|error:" build.log | head -n 30 || true
-            exit $EXIT_CODE
+          set -e
+
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            echo ""
+            echo "========== BUILD FAILED =========="
+            echo "========== ERROR DETAILS =========="
+
+            grep -E \
+              "FAILURE:|What went wrong:|Caused by:|e: file://|error:" \
+              build.log | head -n 50 || true
+
+            echo "========== END ERROR DETAILS =========="
+            exit "$EXIT_CODE"
           fi
 
-      - name: Check generated APKs
-        run: find app/build/outputs/apk -type f
+          echo "BUILD SUCCESSFUL"
 
-      - name: Upload Debug APK
+      # 5. Check APK
+      - name: Check Generated APK
+        if: success()
+        run: |
+          echo "Searching for APK files..."
+
+          find app/build/outputs/apk -type f -name "*.apk"
+
+          if ! find app/build/outputs/apk -type f -name "*.apk" | grep -q .; then
+            echo "ERROR: No APK generated!"
+            exit 1
+          fi
+
+      # 6. Upload APK
+      - name: Upload Optimus Debug APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: optimus-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      # 7. Upload build log even if build fails
+      - name: Upload Build Log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: optimus-build-log
+          path: build.log
+          if-no-files-found: warn
+          retention-days: 7
