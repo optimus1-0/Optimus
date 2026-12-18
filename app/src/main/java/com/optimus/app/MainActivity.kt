@@ -1,11 +1,11 @@
 package com.optimus.app
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -22,10 +22,7 @@ import com.optimus.app.ui.OptimusViewModel
 class MainActivity : ComponentActivity() {
 
     private val viewModel: OptimusViewModel by viewModels()
-
-    private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* Permissions handled gracefully via UI error states */ }
+    private var receiverRegistered = false
 
     private val wakeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -35,42 +32,77 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val permissions = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }.toTypedArray()
-        permissionLauncher.launch(permissions)
-
-        val filter = IntentFilter(WakeWordService.ACTION_WAKE_DETECTED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(wakeReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(wakeReceiver, filter)
-        }
+        requestRequiredPermissions()
 
         setContent {
-            val state by viewModel.uiState.collectAsState()
+            val uiState by viewModel.uiState.collectAsState()
+
             OptimusScreen(
-                state = state,
-                onSendPrompt = viewModel::submitCommand,
-                onMicClick = viewModel::startVoiceCommand,
-                onToggleWake = viewModel::toggleWakeService,
-                onGenerateHologram = viewModel::generateHologram,
-                onSaveApiKey = viewModel::saveApiKey,
-                onSavePreference = viewModel::savePreference,
-                onStopSpeech = viewModel::stopSpeech
+                uiState = uiState,
+                onSendCommand = { cmd -> viewModel.submitCommand(cmd) },
+                onStartVoiceCommand = { viewModel.onWakeWordDetected() },
+                onToggleWakeService = { enabled -> toggleWakeService(enabled) },
+                onSaveApiKey = { provider, key -> viewModel.saveApiKey(provider, key) },
+                onSavePreference = { key, value -> viewModel.savePreference(key, value) },
+                onSaveMemoryNote = { note -> viewModel.saveMemoryNote(note) },
+                onGenerateHologram = { prompt -> viewModel.generateHologram(prompt) },
+                onStopSpeech = { viewModel.voiceManager.stopSpeaking() },
+                onClearChat = { viewModel.clearConversation() }
             )
         }
     }
 
-    override fun onDestroy() {
-        unregisterReceiver(wakeReceiver)
-        super.onDestroy()
+    private fun toggleWakeService(enabled: Boolean) {
+        val intent = Intent(this, WakeWordService::class.java)
+        if (enabled) {
+            ContextCompat.startForegroundService(this, intent)
+        } else {
+            stopService(intent)
+        }
+        viewModel.setWakeWordEnabled(enabled)
+    }
+
+    private fun requestRequiredPermissions() {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.RECORD_AUDIO)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            permissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!receiverRegistered) {
+            val filter = IntentFilter(WakeWordService.ACTION_WAKE_DETECTED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(wakeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(wakeReceiver, filter)
+            }
+            receiverRegistered = true
+        }
+    }
+
+    override fun onStop() {
+        if (receiverRegistered) {
+            unregisterReceiver(wakeReceiver)
+            receiverRegistered = false
+        }
+        super.onStop()
     }
 }
