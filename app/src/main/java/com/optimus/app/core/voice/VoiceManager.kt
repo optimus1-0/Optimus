@@ -1,137 +1,233 @@
 package com.optimus.app.core.voice
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
+import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import androidx.core.app.NotificationCompat
+import android.speech.tts.TextToSpeech
+import com.optimus.app.core.ai.MemoryManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
-class WakeWordService : Service() {
+class VoiceManager(
+    private val context: Context,
+    private val memoryManager: MemoryManager
+) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var recognizer: SpeechRecognizer? = null
-    private var isRunning = false
-    private var lastTriggerMs = 0L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override fun onCreate() {
-        super.onCreate()
-        startInForeground()
-        isRunning = true
-        scheduleRestart(400L)
-    }
+    private var tts: TextToSpeech? = TextToSpeech(context, this)
+    private var ttsReady = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var mediaPlayer: MediaPlayer? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground()
-        isRunning = true
-        scheduleRestart(400L)
-        return START_STICKY
-    }
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
 
-    override fun onDestroy() {
-        isRunning = false
-        mainHandler.removeCallbacksAndMessages(null)
-        recognizer?.destroy()
-        recognizer = null
-        super.onDestroy()
-    }
+    private val defaultVoiceId = "pNInz6obpgDQGcFmaJgB"
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun scheduleRestart(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (isRunning) startWakeRecognizer()
-        }, delayMs)
-    }
-
-    private fun startWakeRecognizer() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            scheduleRestart(3000L)
-            return
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.US
+            val preferred = tts?.voices?.firstOrNull { v ->
+                v.locale.language == "en" && !v.isNetworkConnectionRequired
+            }
+            if (preferred != null) {
+                tts?.voice = preferred
+            }
+            tts?.setSpeechRate(0.96f)
+            tts?.setPitch(0.94f)
+            ttsReady = true
         }
+    }
 
-        try {
-            recognizer?.destroy()
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
+    fun startListening(
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        mainHandler.post {
+            stopSpeaking()
 
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        checkWakePhrase(partialResults)
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        checkWakePhrase(results)
-                        scheduleRestart(600L)
-                    }
-
-                    override fun onError(error: Int) {
-                        val delay = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 5000L else 1200L
-                        scheduleRestart(delay)
-                    }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                onError("Speech recognition unavailable on this device.")
+                return@post
             }
 
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2)
+            try {
+                speechRecognizer?.destroy()
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                    setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) {}
+                        override fun onBeginningOfSpeech() {}
+                        override fun onRmsChanged(rmsdB: Float) {}
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() {}
+
+                        override fun onError(error: Int) {
+                            val msg = when (error) {
+                                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
+                                SpeechRecognizer.ERROR_CLIENT -> "Mic busy, try again."
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Grant Microphone permission."
+                                SpeechRecognizer.ERROR_NETWORK -> "Network error during speech."
+                                SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap MIC again."
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer busy."
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard."
+                                else -> "Mic error ($error)."
+                            }
+                            onError(msg)
+                        }
+
+                        override fun onResults(results: Bundle?) {
+                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            val text = matches?.firstOrNull().orEmpty().trim()
+                            if (text.isNotEmpty()) {
+                                onResult(text)
+                            } else {
+                                onError("No speech detected.")
+                            }
+                        }
+
+                        override fun onPartialResults(partialResults: Bundle?) {}
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                }
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                }
+
+                speechRecognizer?.startListening(intent)
+            } catch (e: Exception) {
+                onError("Failed to start mic: ${e.message}")
             }
-            recognizer?.startListening(intent)
-        } catch (_: Exception) {
-            scheduleRestart(2000L)
         }
     }
 
-    private fun checkWakePhrase(bundle: Bundle?) {
-        val phrases = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-        val combined = phrases.joinToString(" ").lowercase(Locale.getDefault())
-        if (combined.contains("wake up") || combined.contains("optimus") || combined.contains("jarvis")) {
-            val now = System.currentTimeMillis()
-            if (now - lastTriggerMs > 3500L) {
-                lastTriggerMs = now
-                sendBroadcast(Intent(ACTION_WAKE_DETECTED).setPackage(packageName))
+    fun speak(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+
+        stopSpeaking()
+
+        val elevenKey = memoryManager.getApiKey("elevenlabs")?.trim().orEmpty()
+        if (elevenKey.isNotEmpty()) {
+            scope.launch {
+                val ok = speakWithElevenLabs(elevenKey, clean)
+                if (!ok) {
+                    speakWithAndroidTts(clean)
+                }
+            }
+        } else {
+            speakWithAndroidTts(clean)
+        }
+    }
+
+    private suspend fun speakWithElevenLabs(apiKey: String, text: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = "https://api.elevenlabs.io/v1/text-to-speech/$defaultVoiceId"
+                val json = JSONObject().apply {
+                    put("text", text)
+                    put("model_id", "eleven_turbo_v2_5")
+                    put("voice_settings", JSONObject().apply {
+                        put("stability", 0.35)
+                        put("similarity_boost", 0.82)
+                        put("style", 0.15)
+                        put("use_speaker_boost", true)
+                    })
+                }
+
+                val request = Request.Builder()
+                    .url(url)
+                    .addHeader("xi-api-key", apiKey)
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Accept", "audio/mpeg")
+                    .post(json.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@runCatching false
+                    val bytes = response.body?.bytes() ?: return@runCatching false
+                    if (bytes.size < 256) return@runCatching false
+                    val tempFile = File(context.cacheDir, "optimus_tts.mp3")
+                    tempFile.writeBytes(bytes)
+
+                    withContext(Dispatchers.Main) {
+                        mediaPlayer?.release()
+                        mediaPlayer = MediaPlayer().apply {
+                            setDataSource(tempFile.absolutePath)
+                            setOnCompletionListener {
+                                it.release()
+                                mediaPlayer = null
+                            }
+                            prepare()
+                            start()
+                        }
+                    }
+                    true
+                }
+            }.getOrDefault(false)
+        }
+
+    private fun speakWithAndroidTts(text: String) {
+        mainHandler.post {
+            if (ttsReady) {
+                val preferred = tts?.voices?.firstOrNull { v ->
+                    v.locale.language == "en" && !v.isNetworkConnectionRequired
+                }
+                if (preferred != null) {
+                    tts?.voice = preferred
+                }
+                tts?.setSpeechRate(0.96f)
+                tts?.setPitch(0.94f)
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "optimus_utterance")
             }
         }
     }
 
-    private fun startInForeground() {
-        val channelId = "optimus_wake_channel"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(
-                NotificationChannel(channelId, "Optimus Wake Service", NotificationManager.IMPORTANCE_LOW)
-            )
+    fun stopSpeaking() {
+        mainHandler.post {
+            try {
+                tts?.stop()
+                mediaPlayer?.let {
+                    if (it.isPlaying) it.stop()
+                    it.release()
+                }
+                mediaPlayer = null
+            } catch (_: Exception) {
+            }
         }
-
-        val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("OPTIMUS")
-            .setContentText("Listening for wake word")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setOngoing(true)
-            .build()
-
-        startForeground(1001, notification)
     }
 
-    companion object {
-        const val ACTION_WAKE_DETECTED = "com.optimus.app.ACTION_WAKE_DETECTED"
+    fun release() {
+        mainHandler.post {
+            stopSpeaking()
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+            tts?.shutdown()
+            tts = null
+        }
     }
 }
