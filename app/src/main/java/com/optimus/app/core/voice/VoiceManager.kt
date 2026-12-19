@@ -66,8 +66,10 @@ class VoiceManager(
     ) {
         mainHandler.post {
             stopSpeaking()
+            context.sendBroadcast(Intent(WakeWordService.ACTION_PAUSE_WAKE).setPackage(context.packageName))
 
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                context.sendBroadcast(Intent(WakeWordService.ACTION_RESUME_WAKE).setPackage(context.packageName))
                 onError("Speech recognition unavailable on this device.")
                 return@post
             }
@@ -83,6 +85,7 @@ class VoiceManager(
                         override fun onEndOfSpeech() {}
 
                         override fun onError(error: Int) {
+                            context.sendBroadcast(Intent(WakeWordService.ACTION_RESUME_WAKE).setPackage(context.packageName))
                             val msg = when (error) {
                                 SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                                 SpeechRecognizer.ERROR_CLIENT -> "Mic busy, try again."
@@ -97,6 +100,7 @@ class VoiceManager(
                         }
 
                         override fun onResults(results: Bundle?) {
+                            context.sendBroadcast(Intent(WakeWordService.ACTION_RESUME_WAKE).setPackage(context.packageName))
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val text = matches?.firstOrNull().orEmpty().trim()
                             if (text.isNotEmpty()) {
@@ -116,10 +120,14 @@ class VoiceManager(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2500L)
                 }
 
                 speechRecognizer?.startListening(intent)
             } catch (e: Exception) {
+                context.sendBroadcast(Intent(WakeWordService.ACTION_RESUME_WAKE).setPackage(context.packageName))
                 onError("Failed to start mic: ${e.message}")
             }
         }
