@@ -14,9 +14,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -56,10 +59,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -278,12 +283,12 @@ fun OptimusScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(160.dp),
+                    .height(150.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(152.dp)
+                        .size(144.dp)
                         .clip(CircleShape)
                         .clickable { onStartVoiceCommand() },
                     contentAlignment = Alignment.Center
@@ -321,7 +326,7 @@ fun OptimusScreen(
                             color = HudText,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             letterSpacing = 2.sp
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -365,11 +370,12 @@ fun OptimusScreen(
                 )
             }
 
-            uiState.hologramUrl?.let { holoUrl ->
+            uiState.hologramUrl?.let { holoSource ->
+                val modelData: Any = if (holoSource.startsWith("/")) File(holoSource) else holoSource
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp)
+                        .height(145.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(HudPanel)
                         .border(1.dp, HudCyanDim, RoundedCornerShape(8.dp)),
@@ -385,7 +391,7 @@ fun OptimusScreen(
                         )
                     } else {
                         AsyncImage(
-                            model = holoUrl,
+                            model = modelData,
                             contentDescription = "Hologram projection",
                             contentScale = ContentScale.Crop,
                             onError = { holoLoadFailed = true },
@@ -458,9 +464,12 @@ fun OptimusScreen(
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val btnPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 Button(
                     onClick = {
                         val cmd = inputText.trim()
@@ -470,54 +479,54 @@ fun OptimusScreen(
                             inputText = ""
                         }
                     },
-                    modifier = Modifier.weight(1.15f),
+                    contentPadding = btnPadding,
                     colors = ButtonDefaults.buttonColors(containerColor = HudCyan, contentColor = HudBg),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("SEND", fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("SEND", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = onStartVoiceCommand,
-                    modifier = Modifier.weight(0.95f),
+                    contentPadding = btnPadding,
                     border = BorderStroke(1.dp, HudCyan),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("MIC", color = HudCyan, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+                    Text("MIC", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, color = HudCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = {
                         val prompt = inputText.trim().ifEmpty { "arc reactor core" }
                         onGenerateHologram(prompt)
                     },
-                    modifier = Modifier.weight(0.95f),
+                    contentPadding = btnPadding,
                     border = BorderStroke(1.dp, HudCyanDim),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("HOLO", color = HudText, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+                    Text("HOLO", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, color = HudText, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = onStopSpeech,
-                    modifier = Modifier.weight(0.95f),
+                    contentPadding = btnPadding,
                     border = BorderStroke(1.dp, HudCyanDim),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("MUTE", color = HudText, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+                    Text("MUTE", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, color = HudText, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = { showMemoryDialog = true },
-                    modifier = Modifier.weight(0.9f),
+                    contentPadding = btnPadding,
                     border = BorderStroke(1.dp, HudCyanDim),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("NOTE", color = HudMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+                    Text("NOTE", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, color = HudMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
                 OutlinedButton(
                     onClick = onClearChat,
-                    modifier = Modifier.weight(0.85f),
+                    contentPadding = btnPadding,
                     border = BorderStroke(1.dp, HudCyanDim),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("CLR", color = HudMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+                    Text("CLR", maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, color = HudMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
             }
         }
