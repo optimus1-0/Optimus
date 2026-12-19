@@ -1,5 +1,6 @@
 package com.optimus.app.core.voice
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,46 +10,44 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
-import android.os.Bundle
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.optimus.app.MainActivity
-import java.util.Locale
+import kotlin.math.sqrt
 
 class WakeWordService : Service() {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var recognizer: SpeechRecognizer? = null
-    private var isRunning = false
-    private var isPausedForCommand = false
+    private var audioRecord: AudioRecord? = null
+    private var listeningThread: Thread? = null
+    @Volatile private var isRunning = false
+    @Volatile private var isPausedForCommand = false
     private var lastTriggerMs = 0L
 
     private val channelId = "optimus_wake_channel"
     private val notificationId = 1001
+
+    private val sampleRate = 16000
+    private val channelConfig = AudioFormat.CHANNEL_IN_MONO
+    private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
 
     private val controlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_PAUSE_WAKE -> {
                     isPausedForCommand = true
-                    mainHandler.removeCallbacksAndMessages(null)
-                    recognizer?.cancel()
-                    recognizer?.destroy()
-                    recognizer = null
+                    stopAudioStream()
                     startInForeground("Command mic active...")
                 }
                 ACTION_RESUME_WAKE -> {
                     isPausedForCommand = false
                     if (isRunning) {
-                        startInForeground("Listening for wake word")
-                        scheduleRestart(1200L)
+                        startInForeground("Silent wake listening active")
+                        startAudioStream()
                     }
                 }
             }
@@ -68,106 +67,118 @@ class WakeWordService : Service() {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
-        startInForeground("Listening for wake word")
+        startInForeground("Silent wake listening active")
         isRunning = true
-        scheduleRestart(500L)
+        startAudioStream()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
-        startInForeground("Listening for wake word")
+        startInForeground("Silent wake listening active")
         isRunning = true
         if (!isPausedForCommand) {
-            scheduleRestart(500L)
+            startAudioStream()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
-        mainHandler.removeCallbacksAndMessages(null)
+        stopAudioStream()
         runCatching { unregisterReceiver(controlReceiver) }
-        recognizer?.destroy()
-        recognizer = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun scheduleRestart(delayMs: Long) {
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.postDelayed({
-            if (isRunning && !isPausedForCommand) {
-                startWakeRecognizer()
-            }
-        }, delayMs)
-    }
+    @SuppressLint("MissingPermission")
+    private fun startAudioStream() {
+        if (listeningThread?.isAlive == true) return
 
-    private fun startWakeRecognizer() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            startInForeground("Speech recognizer unavailable")
-            scheduleRestart(3000L)
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+        if (minBuf <= 0) {
+            startInForeground("AudioRecord unavailable")
             return
         }
 
+        val bufferSize = (minBuf * 2).coerceAtLeast(4096)
         try {
-            recognizer?.destroy()
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        startInForeground("Listening for wake word")
-                    }
-
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        checkWakePhrase(partialResults)
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        checkWakePhrase(results)
-                        scheduleRestart(800L)
-                    }
-
-                    override fun onError(error: Int) {
-                        if (isPausedForCommand) return
-                        startInForeground("Wake retrying ($error)")
-                        val delay = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 5000L else 1800L
-                        scheduleRestart(delay)
-                    }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
+            audioRecord = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                bufferSize
+            )
+            if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
+                startInForeground("Mic init failed — check permission")
+                audioRecord?.release()
+                audioRecord = null
+                return
             }
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2500L)
-            }
-            recognizer?.startListening(intent)
+            audioRecord?.startRecording()
         } catch (_: Exception) {
-            scheduleRestart(2500L)
+            startInForeground("Mic blocked by OS")
+            return
+        }
+
+        listeningThread = Thread {
+            val buffer = ShortArray(1024)
+            var sustainedVoiceFrames = 0
+            // Threshold tuned to trigger on deliberate speech close to phone (no random room hiss)
+            val rmsThreshold = 2600.0
+
+            while (isRunning && !isPausedForCommand) {
+                val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
+                if (read > 0) {
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val s = buffer[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val rms = sqrt(sumSq / read)
+
+                    if (rms > rmsThreshold) {
+                        sustainedVoiceFrames++
+                        if (sustainedVoiceFrames >= 4) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTriggerMs > 4500L) {
+                                lastTriggerMs = now
+                                isPausedForCommand = true
+                                stopAudioStream()
+                                startInForeground("VOICE DETECTED — listening")
+                                sendBroadcast(Intent(ACTION_WAKE_DETECTED).setPackage(packageName))
+                                break
+                            }
+                            sustainedVoiceFrames = 0
+                        }
+                    } else {
+                        sustainedVoiceFrames = (sustainedVoiceFrames - 1).coerceAtLeast(0)
+                    }
+                } else {
+                    try {
+                        Thread.sleep(60)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+        }.apply {
+            name = "OptimusSilentWakeThread"
+            isDaemon = true
+            start()
         }
     }
 
-    private fun checkWakePhrase(bundle: Bundle?) {
-        val phrases = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-        val combined = phrases.joinToString(" ").lowercase(Locale.getDefault())
-        if (combined.contains("wake up") || combined.contains("optimus") || combined.contains("hello")) {
-            val now = System.currentTimeMillis()
-            if (now - lastTriggerMs > 4000L) {
-                lastTriggerMs = now
-                isPausedForCommand = true
-                recognizer?.cancel()
-                startInForeground("WAKE DETECTED — tap to open OPTIMUS")
-                sendBroadcast(Intent(ACTION_WAKE_DETECTED).setPackage(packageName))
-            }
+    private fun stopAudioStream() {
+        try {
+            listeningThread?.interrupt()
+            listeningThread = null
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (_: Exception) {
+        } finally {
+            audioRecord = null
         }
     }
 
