@@ -34,7 +34,11 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) {
+        if (viewModel.uiState.value.isWakeWordEnabled) {
+            toggleWakeService(true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +65,12 @@ class MainActivity : ComponentActivity() {
     private fun toggleWakeService(enabled: Boolean) {
         val intent = Intent(this, WakeWordService::class.java)
         if (enabled) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestRequiredPermissions()
+                return
+            }
             ContextCompat.startForegroundService(this, intent)
         } else {
             stopService(intent)
@@ -88,19 +98,19 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         if (!receiverRegistered) {
             val filter = IntentFilter(WakeWordService.ACTION_WAKE_DETECTED)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(wakeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                registerReceiver(wakeReceiver, filter)
-            }
+            ContextCompat.registerReceiver(
+                this,
+                wakeReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             receiverRegistered = true
         }
     }
 
     override fun onStop() {
         if (receiverRegistered) {
-            unregisterReceiver(wakeReceiver)
+            runCatching { unregisterReceiver(wakeReceiver) }
             receiverRegistered = false
         }
         super.onStop()
