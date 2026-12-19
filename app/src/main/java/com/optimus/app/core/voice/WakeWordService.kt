@@ -5,83 +5,58 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.optimus.app.core.ai.MemoryManager
 
 class WakeWordService : Service() {
 
+    private lateinit var memoryManager: MemoryManager
     private lateinit var voiceManager: VoiceManager
-    private var isActive = false
 
     override fun onCreate() {
         super.onCreate()
-        voiceManager = VoiceManager(this)
-        createNotificationChannel()
+        memoryManager = MemoryManager(this)
+        voiceManager = VoiceManager(this, memoryManager)
+        startInForeground()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
-
-        if (!isActive) {
-            isActive = true
-            listenForWakeWord()
-        }
+        startInForeground()
         return START_STICKY
     }
 
-    private fun listenForWakeWord() {
-        if (!isActive) return
-        voiceManager.startListening(
-            onResult = { transcript ->
-                val lower = transcript.lowercase()
-                if (lower.contains("hey optimus") || lower.contains("wake up")) {
-                    voiceManager.speak("Online. Awaiting your command.")
-                    sendBroadcast(Intent(ACTION_WAKE_DETECTED).setPackage(packageName))
-                }
-                listenForWakeWord()
-            },
-            onError = {
-                if (isActive) listenForWakeWord()
-            }
-        )
-    }
-
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Optimus Wake-Word Listener",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("OPTIMUS Active")
-            .setContentText("Listening for \"Hey Optimus\" or \"Wake up\"")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setOngoing(true)
-            .build()
-    }
-
     override fun onDestroy() {
-        isActive = false
         voiceManager.release()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun startInForeground() {
+        val channelId = "optimus_wake_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                channelId,
+                "Optimus Wake Service",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            manager?.createNotificationChannel(channel)
+        }
+
+        val notification: Notification = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("OPTIMUS")
+            .setContentText("Wake word service active")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .build()
+
+        startForeground(1001, notification)
+    }
+
     companion object {
-        const val CHANNEL_ID = "optimus_wake_channel"
-        const val NOTIFICATION_ID = 1001
-        const val ACTION_WAKE_DETECTED = "com.optimus.app.WAKE_DETECTED"
+        const val ACTION_WAKE_DETECTED = "com.optimus.app.ACTION_WAKE_DETECTED"
     }
 }
