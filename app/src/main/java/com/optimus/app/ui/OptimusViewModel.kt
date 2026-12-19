@@ -21,10 +21,10 @@ data class ChatMessageUi(
 )
 
 data class OptimusUiState(
-    val statusText: String = "ONLINE",
+    val statusText: String = "STANDBY",
     val isBusy: Boolean = false,
+    val isListening: Boolean = false,
     val isWakeWordEnabled: Boolean = false,
-    val wakeServiceRunning: Boolean = false,
     val messages: List<ChatMessageUi> = emptyList(),
     val hologramUrl: String? = null,
     val errorMessage: String? = null
@@ -36,7 +36,7 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
     private val aiEngine = AiEngine(memoryManager)
     private val deviceControl = DeviceControlManager(application)
     private val hologramGenerator = HologramGenerator(memoryManager)
-    val voiceManager = VoiceManager(application)
+    val voiceManager = VoiceManager(application, memoryManager)
 
     private val _uiState = MutableStateFlow(OptimusUiState())
     val uiState: StateFlow<OptimusUiState> = _uiState.asStateFlow()
@@ -45,21 +45,24 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 isWakeWordEnabled = enabled,
-                wakeServiceRunning = enabled,
-                statusText = if (enabled) "WAKE ACTIVE" else "ONLINE"
+                statusText = if (enabled) "WAKE ACTIVE" else "STANDBY"
             )
         }
         savePreference("wake_word_enabled", enabled.toString())
     }
 
     fun onWakeWordDetected() {
-        _uiState.update { it.copy(statusText = "LISTENING", errorMessage = null) }
+        _uiState.update { it.copy(statusText = "LISTENING", isListening = true, errorMessage = null) }
         voiceManager.startListening(
-            onResult = { spokenText -> submitCommand(spokenText) },
+            onResult = { spokenText ->
+                _uiState.update { it.copy(isListening = false) }
+                submitCommand(spokenText)
+            },
             onError = { err ->
                 _uiState.update {
                     it.copy(
-                        statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "ONLINE",
+                        isListening = false,
+                        statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "STANDBY",
                         errorMessage = err
                     )
                 }
@@ -104,7 +107,7 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "ONLINE"
+                        statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "STANDBY"
                     )
                 }
             }.onFailure { err ->
@@ -133,7 +136,7 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             isBusy = false,
-                            statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "ONLINE",
+                            statusText = if (it.isWakeWordEnabled) "WAKE ACTIVE" else "STANDBY",
                             hologramUrl = url
                         )
                     }
@@ -153,7 +156,10 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveApiKey(provider: String = "openai", key: String) {
-        memoryManager.saveApiKey(provider, key.trim())
+        val cleanKey = key.trim()
+        if (cleanKey.isNotEmpty()) {
+            memoryManager.saveApiKey(provider, cleanKey)
+        }
     }
 
     fun getApiKey(provider: String = "openai"): String? = memoryManager.getApiKey(provider)
@@ -161,11 +167,6 @@ class OptimusViewModel(application: Application) : AndroidViewModel(application)
     fun savePreference(key: String, value: String) {
         val prefs = getApplication<Application>().getSharedPreferences("optimus_prefs", Application.MODE_PRIVATE)
         prefs.edit().putString(key, value).apply()
-    }
-
-    fun getPreference(key: String, defaultValue: String = ""): String {
-        val prefs = getApplication<Application>().getSharedPreferences("optimus_prefs", Application.MODE_PRIVATE)
-        return prefs.getString(key, defaultValue) ?: defaultValue
     }
 
     fun saveMemoryNote(note: String) {
