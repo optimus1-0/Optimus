@@ -1,231 +1,479 @@
 package com.optimus.app.ui
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private val ObsidianBg = Color(0xFF090B0E)
-private val MetallicCard = Color(0xFF14181F)
-private val GoldAccent = Color(0xFFC8A45D)
-private val MutedText = Color(0xFF9AA3B2)
+private val HudBg = Color(0xFF03080D)
+private val HudPanel = Color(0xCC07131C)
+private val HudCyan = Color(0xFF00E5FF)
+private val HudCyanDim = Color(0xFF0B4F5C)
+private val HudText = Color(0xFFE0F7FA)
+private val HudMuted = Color(0xFF6BA3B0)
+private val HudDanger = Color(0xFFFF5252)
 
 @Composable
 fun OptimusScreen(
-    state: OptimusUiState,
-    onSendPrompt: (String) -> Unit,
-    onMicClick: () -> Unit,
-    onToggleWake: () -> Unit,
-    onGenerateHologram: (String) -> Unit,
-    onSaveApiKey: (String) -> Unit,
+    uiState: OptimusUiState,
+    onSendCommand: (String) -> Unit,
+    onStartVoiceCommand: () -> Unit,
+    onToggleWakeService: (Boolean) -> Unit,
+    onSaveApiKey: (String, String) -> Unit,
     onSavePreference: (String, String) -> Unit,
-    onStopSpeech: () -> Unit
+    onSaveMemoryNote: (String) -> Unit,
+    onGenerateHologram: (String) -> Unit,
+    onStopSpeech: () -> Unit,
+    onClearChat: () -> Unit
 ) {
-    var input by remember { mutableStateOf("") }
-    var showSettings by remember { mutableStateOf(false) }
-    var apiKeyInput by remember { mutableStateOf("") }
-    var prefKey by remember { mutableStateOf("") }
-    var prefValue by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    var inputText by remember { mutableStateOf("") }
+    var showKeysDialog by remember { mutableStateOf(false) }
 
-    Column(
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+
+    val timeMain = remember(nowMillis) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMillis))
+    }
+    val timeSec = remember(nowMillis) {
+        SimpleDateFormat("ss", Locale.getDefault()).format(Date(nowMillis))
+    }
+    val dateLabel = remember(nowMillis) {
+        SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date(nowMillis)).uppercase()
+    }
+    val memUsagePct = remember(nowMillis / 3000L) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mi)
+        if (mi.totalMem > 0) (((mi.totalMem - mi.availMem) * 100) / mi.totalMem).toInt() else 52
+    }
+    val uptimeHours = (SystemClock.elapsedRealtime() / 3600000L)
+    val uptimeMins = (SystemClock.elapsedRealtime() / 60000L) % 60L
+
+    val infinite = rememberInfiniteTransition(label = "hud_core")
+    val outerAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(if (uiState.isBusy || uiState.isListening) 3000 else 14000, easing = LinearEasing)),
+        label = "outer_rot"
+    )
+    val innerAngle by infinite.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(if (uiState.isBusy || uiState.isListening) 2200 else 10000, easing = LinearEasing)),
+        label = "inner_rot"
+    )
+    val pulse by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
+        label = "pulse"
+    )
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBg)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(HudBg)
     ) {
-        // Top Status Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text("PROJECT OPTIMUS", color = GoldAccent, fontWeight = FontWeight.Bold)
-                Text("SYS // ${state.statusText}", color = MutedText, style = MaterialTheme.typography.labelSmall)
+        // Subtle technical grid background
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val step = 36.dp.toPx()
+            val gridColor = Color(0xFF0A1D29)
+            var x = 0f
+            while (x < size.width) {
+                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                x += step
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onToggleWake,
-                    border = BorderStroke(1.dp, GoldAccent)
-                ) {
-                    Text(if (state.wakeServiceRunning) "WAKE ON" else "WAKE OFF", color = GoldAccent)
-                }
-                OutlinedButton(
-                    onClick = { showSettings = true },
-                    border = BorderStroke(1.dp, MutedText)
-                ) {
-                    Text("KEYS", color = Color.White)
-                }
+            var y = 0f
+            while (y < size.height) {
+                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                y += step
             }
         }
 
-        // Circular AI Core Indicator
-        Box(
+        Column(
             modifier = Modifier
-                .size(112.dp)
-                .align(Alignment.CenterHorizontally)
-                .background(MetallicCard, CircleShape)
-                .border(2.dp, GoldAccent, CircleShape),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = if (state.isBusy) "ACTIVE" else "OPTIMUS",
-                color = GoldAccent,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        if (state.errorMessage != null) {
-            Text(
-                text = state.errorMessage,
-                color = Color(0xFFE57373),
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        if (state.hologramUrl != null) {
-            Surface(
-                color = MetallicCard,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, GoldAccent)
+            // Top bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Hologram URL: ${state.hologramUrl}",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(10.dp)
+                    text = "O.P.T.I.M.U.S.",
+                    color = HudCyan,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    letterSpacing = 3.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HudChipButton(
+                        text = if (uiState.isWakeWordEnabled) "WAKE ON" else "WAKE OFF",
+                        active = uiState.isWakeWordEnabled,
+                        onClick = { onToggleWakeService(!uiState.isWakeWordEnabled) }
+                    )
+                    HudChipButton(
+                        text = "KEYS",
+                        active = false,
+                        onClick = { showKeysDialog = true }
+                    )
+                }
+            }
+
+            // Clock + System Status row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Text(
+                            text = timeMain,
+                            color = HudText,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Light,
+                            fontSize = 40.sp
+                        )
+                        Text(
+                            text = timeSec,
+                            color = HudCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(top = 8.dp, start = 4.dp)
+                        )
+                    }
+                    Text(
+                        text = dateLabel,
+                        color = HudMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp
+                    )
+                }
+
+                // Compact System Status card
+                Column(
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HudPanel)
+                        .border(1.dp, HudCyanDim, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "• SYSTEM STATUS",
+                        color = HudCyan,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp
+                    )
+                    HudMeterRow(label = "MEMORY", pct = memUsagePct)
+                    HudMeterRow(label = "VOICE", pct = if (uiState.isListening) 95 else 40)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "UP ${uptimeHours}h ${uptimeMins}m",
+                            color = HudText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            text = uiState.statusText,
+                            color = if (uiState.errorMessage != null) HudDanger else HudCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+            }
+
+            // Center interactive Arc Core (tap to speak)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(175.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(164.dp)
+                        .clip(CircleShape)
+                        .clickable { onStartVoiceCommand() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val ringColor = when {
+                            uiState.errorMessage != null -> HudDanger
+                            uiState.isListening -> Color(0xFF00FFB3)
+                            else -> HudCyan
+                        }
+                        drawCircle(
+                            color = ringColor.copy(alpha = 0.20f),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                        drawArc(
+                            color = ringColor.copy(alpha = pulse),
+                            startAngle = outerAngle,
+                            sweepAngle = 210f,
+                            useCenter = false,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = ringColor.copy(alpha = 0.65f),
+                            startAngle = innerAngle,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = Offset(14.dp.toPx(), 14.dp.toPx()),
+                            size = androidx.compose.ui.geometry.Size(
+                                size.width - 28.dp.toPx(),
+                                size.height - 28.dp.toPx()
+                            ),
+                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "O.P.T.I.M.U.S.",
+                            color = HudText,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            letterSpacing = 2.sp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (uiState.isListening) "LISTENING..." else "TAP TO SPEAK",
+                            color = HudCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                }
+            }
+
+            // Standby pill
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = HudPanel,
+                    border = BorderStroke(1.dp, if (uiState.errorMessage != null) HudDanger else HudCyanDim)
+                ) {
+                    Text(
+                        text = "◆  ${uiState.statusText}",
+                        color = if (uiState.errorMessage != null) HudDanger else HudText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        letterSpacing = 2.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            uiState.errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    color = HudDanger,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp
                 )
             }
-        }
 
-        // Conversation Log
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(state.messages) { msg ->
-                Surface(
-                    color = if (msg.isUser) Color(0xFF1E242E) else MetallicCard,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, if (msg.isUser) MutedText else GoldAccent.copy(alpha = 0.6f))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+            // Console messages
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(HudPanel)
+                    .border(1.dp, HudCyanDim, RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (uiState.messages.isEmpty()) {
+                    item {
                         Text(
-                            text = if (msg.isUser) "OPERATOR" else "OPTIMUS",
-                            color = GoldAccent,
-                            style = MaterialTheme.typography.labelSmall
+                            text = "SYSTEM ONLINE. Tap the core or MIC to speak, or type a command below.",
+                            color = HudMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
                         )
-                        Text(text = msg.text, color = Color.White)
+                    }
+                } else {
+                    items(uiState.messages) { msg ->
+                        Column {
+                            Text(
+                                text = if (msg.isUser) "OPERATOR" else "OPTIMUS",
+                                color = if (msg.isUser) HudMuted else HudCyan,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = msg.text,
+                                color = HudText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Command Input
-        OutlinedTextField(
-            value = input,
-            onValueChange = { input = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Ask anything or describe a hologram...", color = MutedText) },
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = GoldAccent,
-                unfocusedBorderColor = MutedText
+            // Command input bar
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = {
+                    Text(
+                        "Ask anything or describe a hologram...",
+                        color = HudMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = HudCyan,
+                    unfocusedBorderColor = HudCyanDim,
+                    focusedTextColor = HudText,
+                    unfocusedTextColor = HudText,
+                    cursorColor = HudCyan
+                )
             )
-        )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = {
-                    onSendPrompt(input)
-                    input = ""
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = GoldAccent, contentColor = ObsidianBg),
-                modifier = Modifier.weight(1f)
-            ) { Text("SEND") }
-
-            OutlinedButton(
-                onClick = onMicClick,
-                border = BorderStroke(1.dp, GoldAccent)
-            ) { Text("MIC", color = GoldAccent) }
-
-            OutlinedButton(
-                onClick = {
-                    onGenerateHologram(input)
-                    input = ""
-                },
-                border = BorderStroke(1.dp, GoldAccent)
-            ) { Text("HOLO", color = GoldAccent) }
-
-            TextButton(onClick = onStopSpeech) {
-                Text("MUTE", color = MutedText)
+            // Bottom action buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val cmd = inputText
+                        inputText = ""
+                        onSendCommand(cmd)
+                    },
+                    modifier = Modifier.weight(1.2f),
+                    colors = ButtonDefaults.buttonColors(containerColor = HudCyan, contentColor = HudBg),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text("SEND", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onStartVoiceCommand,
+                    modifier = Modifier.weight(1f),
+                    border = BorderStroke(1.dp, HudCyan),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text("MIC", color = HudCyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (inputText.isNotBlank()) onGenerateHologram(inputText)
+                    },
+                    modifier = Modifier.weight(1f),
+                    border = BorderStroke(1.dp, HudCyanDim),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text("HOLO", color = HudText, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onStopSpeech,
+                    modifier = Modifier.weight(1f),
+                    border = BorderStroke(1.dp, HudCyanDim),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text("MUTE", color = HudText, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = onClearChat,
+                    modifier = Modifier.weight(0.9f),
+                    border = BorderStroke(1.dp, HudCyanDim),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text("CLR", color = HudMuted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
             }
         }
     }
 
-    if (showSettings) {
-        AlertDialog(
-            onDismissRequest = { showSettings = false },
-            containerColor = MetallicCard,
-            title = { Text("Security & Memory", color = GoldAccent) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
-                        label = { Text("OpenAI API Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-                    Button(onClick = { onSaveApiKey(apiKeyInput); apiKeyInput = "" }) {
-                        Text("Save Encrypted Key")
-                    }
-                    HorizontalDivider(color = MutedText)
-                    OutlinedTextField(
-                        value = prefKey,
-                        onValueChange = { prefKey = it },
-                        label = { Text("Memory Key (e.g. callsign)") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = prefValue,
-                        onValueChange = { prefValue = it },
-                        label = { Text("Memory Value") },
-                        singleLine = true
-                    )
-                    Button(onClick = {
-                        onSavePreference(prefKey, prefValue)
-                        prefKey = ""
-                        prefValue = ""
-                    }) {
-                        Text("Approve & Save Memory")
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSettings = false }) {
-                    Text("Close", color = GoldAccent)
-                }
-            }
-        )
-    }
-}
+    if (showKeysDialog) {
+        KeysDialog(
+            onDismiss = { showKeysDialog = false },
+            onSave = { aiKey, voiceKey ->
+                if (aiKey.isNotBlank()) {
+                    val provider = when {
+                        
