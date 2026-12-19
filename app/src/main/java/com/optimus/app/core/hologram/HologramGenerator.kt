@@ -1,42 +1,29 @@
 package com.optimus.app.core.hologram
 
+import android.net.Uri
 import com.optimus.app.core.ai.MemoryManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
+import java.net.URLEncoder
 
-class HologramGenerator(private val memoryManager: MemoryManager) {
-
-    private val client = OkHttpClient()
-
+class HologramGenerator(
+    private val memoryManager: MemoryManager
+) {
     suspend fun generateConcept(prompt: String): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = memoryManager.getApiKey("openai")
-            ?: return@withContext Result.failure(IllegalStateException("Missing image API key in Settings."))
-
-        val enhancedPrompt = "Futuristic military-grade holographic wireframe blueprint, dark obsidian background, muted gold metallic highlights, technical HUD aesthetic: $prompt"
-        val bodyJson = JSONObject().apply {
-            put("model", "dall-e-3")
-            put("prompt", enhancedPrompt)
-            put("n", 1)
-            put("size", "1024x1024")
+        val clean = prompt.trim()
+        if (clean.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a hologram prompt first."))
         }
 
-        val request = Request.Builder()
-            .url("https://api.openai.com/v1/images/generations")
-            .addHeader("Authorization", "Bearer $apiKey")
-            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        val styledPrompt = "$clean, glowing cyan holographic wireframe projection, dark HUD background, high contrast"
+        val encoded = URLEncoder.encode(styledPrompt, "UTF-8")
+        val url = "https://image.pollinations.ai/prompt/$encoded?width=768&height=768&nologo=true"
 
-        runCatching {
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error("Image generation failed (${response.code}): $raw")
-                JSONObject(raw).getJSONArray("data").getJSONObject(0).getString("url")
-            }
+        val parsed = Uri.parse(url)
+        if (parsed.scheme == "https") {
+            Result.success(url)
+        } else {
+            Result.failure(IllegalStateException("Invalid hologram URL."))
         }
     }
 }
