@@ -5,9 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +18,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.optimus.app.MainActivity
 import java.util.Locale
 
@@ -24,34 +26,67 @@ class WakeWordService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private var audioManager: AudioManager? = null
     private var isRunning = false
+    private var isPausedForCommand = false
     private var lastTriggerMs = 0L
 
     private val channelId = "optimus_wake_channel"
     private val notificationId = 1001
 
+    private val controlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PAUSE_WAKE -> {
+                    isPausedForCommand = true
+                    mainHandler.removeCallbacksAndMessages(null)
+                    recognizer?.cancel()
+                    recognizer?.destroy()
+                    recognizer = null
+                    startInForeground("Command mic active...")
+                }
+                ACTION_RESUME_WAKE -> {
+                    isPausedForCommand = false
+                    if (isRunning) {
+                        startInForeground("Listening for wake word")
+                        scheduleRestart(1200L)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         ensureChannel()
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PAUSE_WAKE)
+            addAction(ACTION_RESUME_WAKE)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            controlReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         startInForeground("Listening for wake word")
         isRunning = true
-        scheduleRestart(400L)
+        scheduleRestart(500L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
         startInForeground("Listening for wake word")
         isRunning = true
-        scheduleRestart(400L)
+        if (!isPausedForCommand) {
+            scheduleRestart(500L)
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
         mainHandler.removeCallbacksAndMessages(null)
-        setBeepMuted(false)
+        runCatching { unregisterReceiver(controlReceiver) }
         recognizer?.destroy()
         recognizer = null
         super.onDestroy()
@@ -62,18 +97,10 @@ class WakeWordService : Service() {
     private fun scheduleRestart(delayMs: Long) {
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.postDelayed({
-            if (isRunning) startWakeRecognizer()
+            if (isRunning && !isPausedForCommand) {
+                startWakeRecognizer()
+            }
         }, delayMs)
-    }
-
-    private fun setBeepMuted(mute: Boolean) {
-        try {
-            val direction = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, direction, 0)
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_SYSTEM, direction, 0)
-        } catch (_: Exception) {
-            // Some Funtouch OS versions restrict muting system streams without DND access
-        }
     }
 
     private fun startWakeRecognizer() {
@@ -85,12 +112,9 @@ class WakeWordService : Service() {
 
         try {
             recognizer?.destroy()
-            setBeepMuted(true)
-
             recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        mainHandler.postDelayed({ setBeepMuted(false) }, 300L)
                         startInForeground("Listening for wake word")
                     }
 
@@ -104,15 +128,14 @@ class WakeWordService : Service() {
                     }
 
                     override fun onResults(results: Bundle?) {
-                        setBeepMuted(false)
                         checkWakePhrase(results)
-                        scheduleRestart(600L)
+                        scheduleRestart(800L)
                     }
 
                     override fun onError(error: Int) {
-                        setBeepMuted(false)
-                        startInForeground("Wake loop retrying ($error)")
-                        val delay = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 5000L else 1200L
+                        if (isPausedForCommand) return
+                        startInForeground("Wake retrying ($error)")
+                        val delay = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 5000L else 1800L
                         scheduleRestart(delay)
                     }
 
@@ -125,23 +148,23 @@ class WakeWordService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2500L)
             }
             recognizer?.startListening(intent)
         } catch (_: Exception) {
-            setBeepMuted(false)
-            startInForeground("Wake loop error — retrying")
-            scheduleRestart(2000L)
+            scheduleRestart(2500L)
         }
     }
 
     private fun checkWakePhrase(bundle: Bundle?) {
         val phrases = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
         val combined = phrases.joinToString(" ").lowercase(Locale.getDefault())
-        if (combined.contains("wake up") || combined.contains("optimus") || combined.contains("jarvis")) {
+        if (combined.contains("wake up") || combined.contains("optimus") || combined.contains("hello")) {
             val now = System.currentTimeMillis()
-            if (now - lastTriggerMs > 3500L) {
+            if (now - lastTriggerMs > 4000L) {
                 lastTriggerMs = now
-                setBeepMuted(false)
+                isPausedForCommand = true
+                recognizer?.cancel()
                 startInForeground("WAKE DETECTED — tap to open OPTIMUS")
                 sendBroadcast(Intent(ACTION_WAKE_DETECTED).setPackage(packageName))
             }
@@ -181,5 +204,7 @@ class WakeWordService : Service() {
 
     companion object {
         const val ACTION_WAKE_DETECTED = "com.optimus.app.ACTION_WAKE_DETECTED"
+        const val ACTION_PAUSE_WAKE = "com.optimus.app.ACTION_PAUSE_WAKE"
+        const val ACTION_RESUME_WAKE = "com.optimus.app.ACTION_RESUME_WAKE"
     }
 }
